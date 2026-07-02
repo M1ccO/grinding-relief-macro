@@ -1,0 +1,30 @@
+# Grinding Relief for FreeCAD 1.1
+# Select one complete circular external shaft-shoulder edge, then run this macro.
+
+__Name__ = "Grinding Relief"
+__Comment__ = "Create an editable E/F/G/H or custom grinding relief on an external shaft shoulder."
+__Version__ = "0.3.0"
+__Date__ = "2026-07-02"
+__Status__ = "Beta"
+__Requires__ = "FreeCAD >= 1.1"
+__Files__ = "grinding_relief/__init__.py,grinding_relief/models.py,grinding_relief/presets.py,grinding_relief/selection.py,grinding_relief/geometry.py,grinding_relief/feature.py,grinding_relief/operations.py,grinding_relief/ui.py"
+
+import os
+import sys
+
+import FreeCAD as App
+
+
+try:
+    _macro_root = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    _macro_root = App.ParamGet(
+        "User parameter:BaseApp/Preferences/Macro"
+    ).GetString("MacroPath")
+
+if _macro_root and _macro_root not in sys.path:
+    sys.path.insert(0, _macro_root)
+
+from grinding_relief import run
+
+run()
