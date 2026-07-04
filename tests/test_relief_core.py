@@ -116,7 +116,7 @@ class ReliefCoreTest(unittest.TestCase):
         with self.assertRaisesRegex(ReliefError, "shaft end"):
             analyze_subobject(target, "Edge1")
 
-    def test_internal_bore_is_rejected(self):
+    def test_internal_bore_is_now_accepted(self):
         outer = Part.makeCylinder(20.0, 30.0)
         bore_large = Part.makeCylinder(8.0, 10.0)
         bore_small = Part.makeCylinder(5.0, 20.0, App.Vector(0, 0, 10))
@@ -133,18 +133,47 @@ class ReliefCoreTest(unittest.TestCase):
                 bore_subname = "Edge{}".format(index)
                 break
         self.assertIsNotNone(bore_subname)
-        with self.assertRaisesRegex(ReliefError, "Internal bore"):
-            analyze_subobject(target, bore_subname)
+        context = analyze_subobject(target, bore_subname)
+        self.assertTrue(context.is_internal)
+        self.assertAlmostEqual(context.radius, 5.0, places=7)
+        for parameters in PRESETS:
+            with self.subTest(preset=parameters.preset_id):
+                cutter = build_cutter(context, parameters)
+                self.assertTrue(cutter.isValid())
+                self.assertEqual(len(cutter.Solids), 1)
+                result = validate_cut_result(context.source_shape, cutter)
+                self.assertTrue(result.isValid())
+                self.assertLess(result.Volume, context.source_shape.Volume)
 
-    def test_partial_arc_is_rejected(self):
-        arc = Part.Arc(
-            App.Vector(10, 0, 0),
-            App.Vector(0, 10, 0),
-            App.Vector(-10, 0, 0),
-        ).toShape()
-        target = self.make_feature(arc)
-        with self.assertRaises(ReliefError):
-            analyze_subobject(target, "Edge1")
+    def test_partial_arc_is_accepted_and_classified(self):
+        small = Part.makeCylinder(10.0, 30.0)
+        large = Part.makeCylinder(15.0, 10.0, App.Vector(0.0, 0.0, -10.0))
+        shaft = small.fuse(large)
+        box = Part.makeBox(30.0, 20.0, 50.0, App.Vector(-0.5, -10.0, -15.0))
+        partial = shaft.cut(box)
+        target = self.make_feature(partial)
+        shape = target.getSubObject("")
+        arc_context = None
+        for index, edge in enumerate(shape.Edges, 1):
+            curve = getattr(edge, "Curve", None)
+            if not isinstance(curve, Part.Circle):
+                continue
+            if abs(curve.Radius - 10.0) > 1.0e-4:
+                continue
+            if abs(curve.Center.z) > 1.0e-4:
+                continue
+            try:
+                ctx = analyze_subobject(target, "Edge{}".format(index))
+                if not ctx.is_full_circle:
+                    arc_context = ctx
+                    break
+            except ReliefError:
+                continue
+        self.assertIsNotNone(arc_context, "No shoulder arc found on partially-cut shaft at r=10, z=0.")
+        self.assertFalse(arc_context.is_full_circle)
+        extent = arc_context.arc_end_deg - arc_context.arc_start_deg
+        self.assertGreater(extent, 30.0)
+        self.assertLess(extent, 340.0)
 
     def test_all_presets_build_valid_profiles_and_cuts(self):
         target = self.make_feature()

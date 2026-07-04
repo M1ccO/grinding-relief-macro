@@ -49,6 +49,18 @@ def _is_external_cylinder(face, center, axis):
     return normal.dot(radial) > 0.0
 
 
+def _plane_inner_radius(face, center, axis):
+    radii = []
+    for vertex in face.Vertexes:
+        radii.append(_radial_component(vertex.Point, center, axis).Length)
+    for edge in face.Edges:
+        curve = getattr(edge, "Curve", None)
+        if isinstance(curve, Part.Circle):
+            offset = _radial_component(curve.Center, center, axis).Length
+            radii.append(abs(offset - curve.Radius))
+    return min(radii) if radii else 0.0
+
+
 def _shape_for_object(target, transformed=True):
     if target is None or not hasattr(target, "Shape"):
         raise ReliefError("The selected object does not provide a Part shape.")
@@ -74,6 +86,21 @@ def _shape_for_object(target, transformed=True):
     return shape
 
 
+def _arc_angles_deg(edge, radius):
+    first = float(edge.FirstParameter)
+    last = float(edge.LastParameter)
+    start_deg = min(math.degrees(first), math.degrees(last))
+    end_deg = max(math.degrees(first), math.degrees(last))
+    extent = end_deg - start_deg
+    if extent > 360.0 - 1.0e-6:
+        start_deg = 0.0
+        end_deg = 360.0
+        extent = 360.0
+    if extent < 1.0e-6:
+        raise ReliefError("The selected circular edge is too short (degenerate arc).")
+    return start_deg, end_deg, extent
+
+
 def analyze_subobject(target, subname, transformed=True):
     """Analyze one edge without requiring FreeCADGui (useful for tests)."""
     if not subname or not subname.rsplit(".", 1)[-1].startswith("Edge"):
@@ -93,13 +120,10 @@ def analyze_subobject(target, subname, transformed=True):
     curve = getattr(edge, "Curve", None)
     if not isinstance(curve, Part.Circle):
         raise ReliefError("The selected edge is not circular.")
-    if not edge.isClosed():
-        raise ReliefError("The selected circular edge is not a complete circle.")
 
     radius = float(curve.Radius)
-    circumference_error = abs(edge.Length - 2.0 * math.pi * radius)
-    if circumference_error > max(1.0e-6, radius * 1.0e-6):
-        raise ReliefError("The selected edge is an arc, not a complete circle.")
+    arc_start_deg, arc_end_deg, arc_extent = _arc_angles_deg(edge, radius)
+    is_full_circle = arc_extent >= 360.0 - 1.0e-6
 
     faces = source_shape.ancestorsOfType(edge, Part.Face)
     if len(faces) != 2:
@@ -141,14 +165,25 @@ def analyze_subobject(target, subname, transformed=True):
         raise ReliefError("The circular edge does not lie in the shoulder plane.")
 
     if not _is_external_cylinder(cylindrical_face, center, axis):
-        raise ReliefError("Internal bore shoulders are not supported in this version.")
+        is_internal = True
+    else:
+        is_internal = False
 
     outer_radius = _plane_outer_radius(shoulder_face, center, axis)
-    if outer_radius <= radius + max(1.0e-6, radius * 1.0e-6):
-        raise ReliefError(
-            "The planar face does not extend outside the selected radius; "
-            "this appears to be a shaft end rather than a shoulder."
-        )
+    inner_radius = _plane_inner_radius(shoulder_face, center, axis)
+    radial_tolerance = max(1.0e-6, radius * 1.0e-6)
+    if is_internal:
+        if inner_radius <= radial_tolerance:
+            raise ReliefError(
+                "The planar face has no inner edge; "
+                "this appears to be a bore end rather than a shoulder."
+            )
+    else:
+        if outer_radius <= radius + radial_tolerance:
+            raise ReliefError(
+                "The planar face does not extend outside the selected radius; "
+                "this appears to be a shaft end rather than a shoulder."
+            )
 
     projection = (cylindrical_face.CenterOfMass - center).dot(axis)
     if abs(projection) <= 1.0e-7:
@@ -189,6 +224,11 @@ def analyze_subobject(target, subname, transformed=True):
         radius=radius,
         cylindrical_face=cylindrical_face,
         shoulder_face=shoulder_face,
+        is_full_circle=is_full_circle,
+        arc_start_deg=arc_start_deg,
+        arc_end_deg=arc_end_deg,
+        make_full_circle=True,
+        is_internal=is_internal,
     )
 
 

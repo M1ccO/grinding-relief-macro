@@ -1,7 +1,7 @@
 """Shared data models for relief selection and geometry."""
 
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, List
 
 
 PROFILE_E = "E"
@@ -46,7 +46,23 @@ class ShoulderContext:
     radius: float
     cylindrical_face: Any
     shoulder_face: Any
+    is_full_circle: bool = True
+    arc_start_deg: float = 0.0
+    arc_end_deg: float = 360.0
+    make_full_circle: bool = True
+    is_internal: bool = False
 
     @property
     def diameter(self):
         return 2.0 * self.radius
+
+    @property
+    def arc_extent_deg(self):
+        return self.arc_end_deg - self.arc_start_deg
+
+
+@dataclass(frozen=True)
+class ReliefWarning:
+    """Non-blocking geometry advisory."""
+    message: str
+    severity: str = "warning"  # "warning" or "info"

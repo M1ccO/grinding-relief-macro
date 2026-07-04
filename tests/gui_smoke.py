@@ -64,9 +64,9 @@ try:
     if panel.preview is None or panel.preview.Shape.isNull():
         raise AssertionError("Preview object was not populated.")
     if panel.preview.ViewObject.Transparency != 0:
-        raise AssertionError("Preview must be opaque to avoid misleading internal spikes.")
-    if body.ViewObject.Visibility:
-        raise AssertionError("Body was not hidden for the preview.")
+        raise AssertionError("Preview must be opaque (chamfer-style wireframe overlay).")
+    if not body.ViewObject.Visibility:
+        raise AssertionError("Body must remain visible during wireframe preview.")
 
     panel.reject()
     Gui.Control.closeDialog()

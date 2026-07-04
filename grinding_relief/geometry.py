@@ -13,6 +13,7 @@ from .models import (
     PROFILE_G,
     PROFILE_H,
     ReliefError,
+    ReliefWarning,
 )
 
 
@@ -311,6 +312,88 @@ def validate_parameters(parameters):
         raise ReliefError("Unsupported relief profile: {}".format(parameters.profile_type))
 
 
+def check_parameter_warnings(parameters):
+    """Return non-blocking geometry advisories for parameter combinations
+    that may not produce the visually expected relief profile."""
+
+    warnings = []
+
+    if parameters.profile_type == PROFILE_E:
+        if parameters.radius - parameters.t1 < parameters.radius * 0.05:
+            warnings.append(
+                ReliefWarning(
+                    "Corner radius R may not be fully formed at the bottom "
+                    "when X depth t1 approaches R.",
+                    "warning",
+                )
+            )
+        if parameters.x_transition_radius > EPS and parameters.x_transition_radius < parameters.radius * 0.1:
+            warnings.append(
+                ReliefWarning(
+                    "X-transition radius is very small relative to corner radius R.",
+                    "info",
+                )
+            )
+
+    elif parameters.profile_type in (PROFILE_F, PROFILE_CUSTOM):
+        if parameters.radius - parameters.t1 < parameters.radius * 0.05:
+            warnings.append(
+                ReliefWarning(
+                    "Corner radius R may not be fully formed at the bottom "
+                    "when X depth t1 approaches R.",
+                    "warning",
+                )
+            )
+        if parameters.t2 < parameters.radius * 0.1:
+            warnings.append(
+                ReliefWarning(
+                    "Z depth t2 is very small relative to corner radius R; "
+                    "the shoulder-side entry may be minimal.",
+                    "warning",
+                )
+            )
+        if parameters.shoulder_angle_deg < 2.0:
+            warnings.append(
+                ReliefWarning(
+                    "Z-depth angle is very small; the shoulder-side flank will be nearly vertical.",
+                    "info",
+                )
+            )
+        if parameters.runout_angle_deg < 2.0:
+            warnings.append(
+                ReliefWarning(
+                    "X-depth angle is very small; the shaft-side runout will be nearly flat.",
+                    "info",
+                )
+            )
+        if parameters.x_transition_radius > EPS and parameters.x_transition_radius < parameters.radius * 0.1:
+            warnings.append(
+                ReliefWarning(
+                    "X-transition radius is very small relative to corner radius R.",
+                    "info",
+                )
+            )
+
+    elif parameters.profile_type in (PROFILE_G, PROFILE_H):
+        if parameters.radius - parameters.t1 < parameters.radius * 0.05:
+            warnings.append(
+                ReliefWarning(
+                    "Insert nose radius R may not be fully formed at the bottom "
+                    "when X depth t1 approaches R.",
+                    "warning",
+                )
+            )
+        if parameters.t2 < parameters.radius * 0.1:
+            warnings.append(
+                ReliefWarning(
+                    "Z depth t2 is very small relative to insert nose radius R.",
+                    "warning",
+                )
+            )
+
+    return warnings
+
+
 def _build_boundary(parameters):
     validate_parameters(parameters)
     if parameters.profile_type == PROFILE_E:
@@ -364,7 +447,11 @@ def build_profile(parameters):
 def _profile_transform(context, reverse):
     axial = context.axial_direction.negative() if reverse else context.axial_direction
     radial = context.radial_direction
-    binormal = axial.cross(radial)
+    if getattr(context, "is_internal", False):
+        profile_y_axis = radial.negative()
+    else:
+        profile_y_axis = radial
+    binormal = axial.cross(profile_y_axis)
     if binormal.Length <= EPS:
         raise ReliefError("Could not construct a local frame for the selected edge.")
     binormal.normalize()
@@ -373,19 +460,19 @@ def _profile_transform(context, reverse):
     matrix = App.Matrix()
     matrix.A11, matrix.A12, matrix.A13, matrix.A14 = (
         axial.x,
-        radial.x,
+        profile_y_axis.x,
         binormal.x,
         origin.x,
     )
     matrix.A21, matrix.A22, matrix.A23, matrix.A24 = (
         axial.y,
-        radial.y,
+        profile_y_axis.y,
         binormal.y,
         origin.y,
     )
     matrix.A31, matrix.A32, matrix.A33, matrix.A34 = (
         axial.z,
-        radial.z,
+        profile_y_axis.z,
         binormal.z,
         origin.z,
     )
@@ -393,8 +480,11 @@ def _profile_transform(context, reverse):
     return matrix
 
 
-def build_cutter(context, parameters, reverse=False):
-    """Revolve the canonical profile around the selected shoulder axis."""
+def build_cutter(context, parameters, reverse=False, make_full_circle=None):
+    """Revolve the canonical profile around the selected shoulder axis.
+
+    make_full_circle overrides context.make_full_circle when not None
+    (used during feature recompute where the context is re-derived)."""
     if context.radius - parameters.t1 <= max(1.0e-5, context.radius * 1.0e-8):
         raise ReliefError("Depth t1 reaches or crosses the shaft axis.")
 
@@ -404,10 +494,47 @@ def build_cutter(context, parameters, reverse=False):
     if face.isNull() or not face.isValid():
         raise ReliefError("Generated relief profile does not form a valid face.")
 
-    cutter = face.revolve(context.center, context.axis, 360.0)
+    use_full_circle = make_full_circle if make_full_circle is not None else context.make_full_circle
+    if not use_full_circle and not context.is_full_circle:
+        revolve_angle = context.arc_end_deg - context.arc_start_deg
+        if revolve_angle <= 1.0:
+            raise ReliefError("Arc extent is too small for a meaningful relief.")
+        revolve_angle = min(revolve_angle, 360.0)
+    else:
+        revolve_angle = 360.0
+
+    cutter = face.revolve(context.center, context.axis, revolve_angle)
     if cutter.isNull() or not cutter.isValid() or len(cutter.Solids) != 1:
         raise ReliefError("Generated revolved cutter is not a valid solid.")
     return cutter.removeSplitter()
+
+
+def build_relief_shell(context, parameters, reverse=False, make_full_circle=None):
+    """Revolve the open relief profile (no closing box) into a Shell.
+
+    The result is just the curved relief surface as a non-solid Shell/Compound,
+    suitable for an overlay preview that does not include the cutter's box.
+    """
+    if context.radius - parameters.t1 <= max(1.0e-5, context.radius * 1.0e-8):
+        raise ReliefError("Depth t1 reaches or crosses the shaft axis.")
+
+    boundary = _build_boundary(parameters)
+    open_wire = Part.Wire(boundary.edges)
+    open_wire.transformShape(_profile_transform(context, reverse))
+
+    use_full_circle = make_full_circle if make_full_circle is not None else context.make_full_circle
+    if not use_full_circle and not context.is_full_circle:
+        revolve_angle = context.arc_end_deg - context.arc_start_deg
+        if revolve_angle <= 1.0:
+            raise ReliefError("Arc extent is too small for a meaningful relief.")
+        revolve_angle = min(revolve_angle, 360.0)
+    else:
+        revolve_angle = 360.0
+
+    shell = open_wire.revolve(context.center, context.axis, revolve_angle)
+    if shell.isNull() or not shell.isValid():
+        raise ReliefError("Generated relief shell is not valid.")
+    return shell
 
 
 def validate_cut_result(source_shape, cutter_shape):

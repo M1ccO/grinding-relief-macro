@@ -8,7 +8,7 @@ from .models import ReliefError
 from .selection import analyze_subobject
 
 
-def apply_editable_relief(document, context, parameters, reverse=False):
+def apply_editable_relief(document, context, parameters, reverse=False, make_full_circle=True):
     """Create one editable feature, inside the Body when the source has one."""
     body = context.target if context.target.TypeId == "PartDesign::Body" else None
     if body is not None:
@@ -20,9 +20,10 @@ def apply_editable_relief(document, context, parameters, reverse=False):
         source = context.target
         feature_type = "Part::FeaturePython"
 
-    # Validate in the coordinate system in which the result feature will live.
     local_context = analyze_subobject(source, context.subname, transformed=False)
-    local_cutter = build_cutter(local_context, parameters, reverse=reverse)
+    local_cutter = build_cutter(
+        local_context, parameters, reverse=reverse, make_full_circle=make_full_circle,
+    )
     expected = validate_cut_result(local_context.source_shape, local_cutter)
 
     feature = None
@@ -41,6 +42,8 @@ def apply_editable_relief(document, context, parameters, reverse=False):
             context.subname,
             parameters,
             reverse=reverse,
+            make_full_circle=make_full_circle,
+            is_internal=getattr(context, "is_internal", False),
         )
         document.recompute()
 

@@ -73,10 +73,16 @@ class ReliefFeatureProxy:
         try:
             context = analyze_subobject(source, subname, transformed=False)
             parameters = parameters_from_feature(obj)
+            make_full = (
+                bool(obj.MakeFullCircle)
+                if "MakeFullCircle" in obj.PropertiesList
+                else True
+            )
             cutter = build_cutter(
                 context,
                 parameters,
                 reverse=bool(obj.ReverseDirection),
+                make_full_circle=make_full,
             )
             obj.Shape = validate_cut_result(context.source_shape, cutter)
             actual_f, actual_g = profile_reference_dimensions(parameters)
@@ -107,6 +113,7 @@ class ReliefFeatureProxy:
             "XDepthAngle",
             "ZDepthAngle",
             "ReverseDirection",
+            "MakeFullCircle",
         }
         if getattr(self, "_internal_update", False):
             return
@@ -121,15 +128,17 @@ class ReliefFeatureProxy:
             obj.PresetId = "MODIFIED"
 
     def onDocumentRestored(self, obj):
+        had_make_full = "MakeFullCircle" in obj.PropertiesList
         had_transition = "XTransitionRadius" in obj.PropertiesList
         old_x_angle = obj.XDepthAngle.Value
         old_z_angle = obj.ZDepthAngle.Value
         add_relief_properties(obj)
         self._internal_update = True
         try:
+            if not had_make_full:
+                obj.MakeFullCircle = True
             if not had_transition:
                 obj.XTransitionRadius = obj.Radius
-                # v0.2 stored shoulder angle in X and shaft runout in Z.
                 obj.XDepthAngle = old_z_angle
                 obj.ZDepthAngle = old_x_angle
             obj.SchemaVersion = 3
@@ -212,6 +221,16 @@ def add_relief_properties(obj):
         "Reverse the detected axial direction.",
     )
     add(
+        "App::PropertyBool",
+        "MakeFullCircle",
+        "Revolve the relief around the full circumference, even when the source edge is an arc.",
+    )
+    add(
+        "App::PropertyBool",
+        "IsInternal",
+        "Relief is on the inside of a bore (otherwise external on a shaft).",
+    )
+    add(
         "App::PropertyString",
         "StandardReference",
         "Source used for the profile definitions.",
@@ -237,6 +256,8 @@ def configure_relief_feature(
     subname,
     parameters,
     reverse=False,
+    make_full_circle=True,
+    is_internal=False,
 ):
     add_relief_properties(obj)
     obj.ProfileType = list(PROFILE_TYPES)
@@ -255,6 +276,8 @@ def configure_relief_feature(
     obj.XDepthAngle = parameters.runout_angle_deg
     obj.ZDepthAngle = parameters.shoulder_angle_deg
     obj.ReverseDirection = bool(reverse)
+    obj.MakeFullCircle = bool(make_full_circle)
+    obj.IsInternal = bool(is_internal)
     obj.StandardReference = (
         "IS 3428:2009 / DIN 509:2006-derived; not DIN 509:2022 certified"
     )

@@ -3,7 +3,7 @@
 
 __Name__ = "Grinding Relief"
 __Comment__ = "Create an editable E/F/G/H or custom grinding relief on an external shaft shoulder."
-__Version__ = "0.3.0"
+__Version__ = "0.4.0"
 __Date__ = "2026-07-02"
 __Status__ = "Beta"
 __Requires__ = "FreeCAD >= 1.1"

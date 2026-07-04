@@ -4,10 +4,13 @@ import traceback
 
 import FreeCAD as App
 import FreeCADGui as Gui
+import Part
 from PySide import QtCore, QtGui, QtWidgets
 
 from .geometry import (
     build_cutter,
+    build_relief_shell,
+    check_parameter_warnings,
     profile_outline_points,
     profile_reference_dimensions,
     validate_cut_result,
@@ -218,6 +221,16 @@ class ReliefTaskPanel:
             )
         )
         info_form.addRow("Detected direction", self.direction_label)
+
+        relief_kind = QtWidgets.QLabel("Internal (bore)" if self.context.is_internal else "External (shaft)")
+        info_form.addRow("Relief type", relief_kind)
+
+        if not self.context.is_full_circle:
+            arc_text = "Arc ({:.1f} deg  to {:.1f} deg)".format(
+                self.context.arc_start_deg,
+                self.context.arc_end_deg,
+            )
+            info_form.addRow("Arc extent", QtWidgets.QLabel(arc_text))
         root.addWidget(info_group)
 
         standard_group = QtWidgets.QGroupBox("Profile")
@@ -284,6 +297,19 @@ class ReliefTaskPanel:
         self.profile_diagram = ProfileDiagramWidget()
         diagram_layout.addWidget(self.profile_diagram)
         root.addWidget(diagram_group)
+
+        self.full_circle_check = QtWidgets.QCheckBox("Full circle (revolve complete circumference)")
+        self.full_circle_check.setToolTip(
+            "When checked the relief is revolved around the full 360 deg circumference. "
+            "Uncheck to limit the relief to the selected arc extent only."
+        )
+        self.full_circle_check.setChecked(True)
+        self.full_circle_check.toggled.connect(self._schedule_preview)
+
+        if self.context.is_full_circle:
+            self.full_circle_check.setVisible(False)
+            self.full_circle_check.setEnabled(False)
+        root.addWidget(self.full_circle_check)
 
         self.reverse_check = QtWidgets.QCheckBox("Reverse axial direction")
         self.reverse_check.setToolTip(
@@ -495,10 +521,18 @@ class ReliefTaskPanel:
             return self.preview
         self.preview = self.document.addObject("Part::Feature", "_GrindingReliefPreview")
         self.preview.Label = "Grinding Relief Preview (temporary)"
-        self.preview.ViewObject.ShapeColor = (0.45, 0.85, 0.55)
-        self.preview.ViewObject.LineColor = (0.1, 0.45, 0.15)
+        self.preview.ViewObject.ShapeColor = (0.85, 0.10, 0.95)
+        self.preview.ViewObject.LineColor = (0.40, 0.05, 0.55)
         self.preview.ViewObject.Transparency = 0
         self.preview.ViewObject.Selectable = False
+        try:
+            self.preview.ViewObject.BackfaceCulling = False
+        except Exception:
+            pass
+        try:
+            self.preview.ViewObject.DisplayOrder = 1000
+        except Exception:
+            pass
         return self.preview
 
     def _hide_preview_and_show_source(self):
@@ -515,18 +549,34 @@ class ReliefTaskPanel:
         )
         self._hide_preview_and_show_source()
 
-    def _set_success(self, parameters, result):
+    def _set_success(self, parameters, warnings, result):
         removed = self.context.source_shape.Volume - result.Volume
-        self.status_label.setText(
+        parts = [
             "Preview valid: {} profile, removed volume {:.6g} mm^3.".format(
                 parameters.profile_type,
                 removed,
             )
-        )
-        self.status_label.setStyleSheet(
-            "QLabel { color: #16794b; padding: 5px; "
-            "border: 1px solid #16794b; }"
-        )
+        ]
+        for wrn in warnings:
+            if wrn.severity == "warning":
+                parts.append("[!] {}".format(wrn.message))
+            else:
+                parts.append("[i] {}".format(wrn.message))
+
+        text = "\n".join(parts)
+        self.status_label.setText(text)
+
+        has_warning = any(wrn.severity == "warning" for wrn in warnings)
+        if has_warning:
+            self.status_label.setStyleSheet(
+                "QLabel { color: #b06a11; padding: 5px; "
+                "border: 1px solid #b06a11; }"
+            )
+        else:
+            self.status_label.setStyleSheet(
+                "QLabel { color: #16794b; padding: 5px; "
+                "border: 1px solid #16794b; }"
+            )
 
     def _refresh_preview(self):
         if App.ActiveDocument is not self.document:
@@ -534,21 +584,29 @@ class ReliefTaskPanel:
             return False
         try:
             parameters = self._parameters_from_ui()
+            warnings = check_parameter_warnings(parameters)
             cutter = build_cutter(
                 self.context,
                 parameters,
                 reverse=self.reverse_check.isChecked(),
+                make_full_circle=self.full_circle_check.isChecked(),
             )
             result = validate_cut_result(self.context.source_shape, cutter)
+            relief_shell = build_relief_shell(
+                self.context,
+                parameters,
+                reverse=self.reverse_check.isChecked(),
+                make_full_circle=self.full_circle_check.isChecked(),
+            )
             preview = self._ensure_preview()
-            preview.Shape = result
+            preview.Shape = relief_shell
             preview.ViewObject.Visibility = True
             self.context.target.ViewObject.Visibility = False
             self.document.recompute()
             self._last_parameters = parameters
             self._last_cutter = cutter
             self._last_result = result
-            self._set_success(parameters, result)
+            self._set_success(parameters, warnings, result)
             return True
         except ReliefError as exc:
             self._last_parameters = None
@@ -597,10 +655,10 @@ class ReliefTaskPanel:
                 self.context,
                 parameters,
                 reverse=self.reverse_check.isChecked(),
+                make_full_circle=self.full_circle_check.isChecked(),
             )
             self.document.commitTransaction()
             self.document.recompute()
-            self._restore_selection(select_result=feature)
             _ACTIVE_PANEL = None
             return True
         except ReliefError as exc:
@@ -623,7 +681,6 @@ class ReliefTaskPanel:
         finally:
             if self.document.getObject(self.context.target.Name):
                 self.context.target.ViewObject.Visibility = self.source_visibility
-            self._restore_selection()
             _ACTIVE_PANEL = None
         return True
 
